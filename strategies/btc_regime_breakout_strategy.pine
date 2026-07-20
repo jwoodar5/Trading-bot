@@ -1,0 +1,78 @@
+//@version=6
+strategy("BTC Regime Breakout ATR Strategy", overlay=true, initial_capital=100000, currency=currency.USD, commission_type=strategy.commission.percent, commission_value=0.10, slippage=2, pyramiding=0, default_qty_type=strategy.percent_of_equity, default_qty_value=100, process_orders_on_close=true)
+
+// Inputs
+fastEmaLen = input.int(50, "Fast EMA length", minval=5, maxval=300)
+slowEmaLen = input.int(200, "Slow EMA length", minval=20, maxval=500)
+breakoutLen = input.int(55, "Breakout lookback", minval=10, maxval=200)
+exitLen = input.int(20, "Donchian exit lookback", minval=5, maxval=100)
+atrLen = input.int(14, "ATR length", minval=5, maxval=100)
+stopAtrMult = input.float(3.0, "Initial stop ATR multiple", minval=0.5, maxval=10.0, step=0.25)
+trailAtrMult = input.float(4.0, "Trailing stop ATR multiple", minval=0.5, maxval=15.0, step=0.25)
+riskPct = input.float(1.0, "Equity risk per trade (%)", minval=0.1, maxval=5.0, step=0.1)
+maxAllocPct = input.float(100.0, "Maximum equity allocation (%)", minval=1.0, maxval=100.0, step=1.0)
+allowShorts = input.bool(false, "Enable symmetric short trades")
+
+// Confirmed-bar, non-repainting calculations.
+fastEma = ta.ema(close, fastEmaLen)
+slowEma = ta.ema(close, slowEmaLen)
+atr = ta.atr(atrLen)
+priorBreakoutHigh = ta.highest(high, breakoutLen)[1]
+priorBreakdownLow = ta.lowest(low, breakoutLen)[1]
+priorExitLow = ta.lowest(low, exitLen)[1]
+priorExitHigh = ta.highest(high, exitLen)[1]
+
+bullRegime = close > slowEma and fastEma > slowEma
+bearRegime = close < slowEma and fastEma < slowEma
+longSignal = bullRegime and close > priorBreakoutHigh
+shortSignal = allowShorts and bearRegime and close < priorBreakdownLow
+
+// Volatility-adjusted sizing: size so initial stop distance approximates riskPct of equity,
+// capped by maxAllocPct so extreme low-ATR periods cannot over-lever the strategy.
+stopDistance = atr * stopAtrMult
+riskCapital = strategy.equity * riskPct / 100.0
+rawQty = stopDistance > 0 ? riskCapital / stopDistance : 0.0
+maxQty = close > 0 ? strategy.equity * maxAllocPct / 100.0 / close : 0.0
+tradeQty = math.min(rawQty, maxQty)
+
+var float longTrail = na
+var float shortTrail = na
+
+if strategy.position_size <= 0
+    longTrail := na
+if strategy.position_size >= 0
+    shortTrail := na
+
+if longSignal and strategy.position_size == 0 and tradeQty > 0
+    strategy.entry("Long", strategy.long, qty=tradeQty)
+
+if shortSignal and strategy.position_size == 0 and tradeQty > 0
+    strategy.entry("Short", strategy.short, qty=tradeQty)
+
+if strategy.position_size > 0
+    candidateTrail = close - atr * trailAtrMult
+    initialStop = strategy.position_avg_price - atr * stopAtrMult
+    longTrail := na(longTrail) ? math.max(initialStop, candidateTrail) : math.max(longTrail, candidateTrail)
+    longExit = close < priorExitLow or close < slowEma
+    strategy.exit("Long ATR stop", "Long", stop=longTrail)
+    if longExit
+        strategy.close("Long", comment="Long regime/Donchian exit")
+
+if strategy.position_size < 0
+    candidateTrail = close + atr * trailAtrMult
+    initialStop = strategy.position_avg_price + atr * stopAtrMult
+    shortTrail := na(shortTrail) ? math.min(initialStop, candidateTrail) : math.min(shortTrail, candidateTrail)
+    shortExit = close > priorExitHigh or close > slowEma
+    strategy.exit("Short ATR stop", "Short", stop=shortTrail)
+    if shortExit
+        strategy.close("Short", comment="Short regime/Donchian exit")
+
+plot(fastEma, "Fast EMA", color=color.orange)
+plot(slowEma, "Slow EMA", color=color.blue)
+plot(priorBreakoutHigh, "Prior breakout high", color=color.new(color.green, 55))
+plot(priorExitLow, "Prior exit low", color=color.new(color.red, 55))
+plot(longTrail, "Long ATR trail", color=color.red, style=plot.style_linebr)
+plot(shortTrail, "Short ATR trail", color=color.purple, style=plot.style_linebr)
+
+plotshape(longSignal and strategy.position_size == 0, title="Long setup", style=shape.triangleup, location=location.belowbar, color=color.green, size=size.tiny, text="L")
+plotshape(shortSignal and strategy.position_size == 0, title="Short setup", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="S")
